@@ -6,14 +6,15 @@ from types import TracebackType
 from typing import Self
 
 import httpx
+
 from month2_cli_agent.audit import CallTrace, build_call_trace
 from month2_cli_agent.config import ClientConfig
 from month2_cli_agent.exceptions import (
+    HTTP_RATE_LIMIT_STATUS,
     ClaudeAPIError,
     ClaudeClientError,
     ClaudeRateLimitError,
-    ClaudeSpendCapError,
-    HTTP_RATE_LIMIT_STATUS
+    ClaudeSpendCapError
 )
 from month2_cli_agent.models import MessagesRequest, MessagesResponse
 
@@ -137,8 +138,8 @@ class ClaudeClient:
     async def create_message(
         self,
         request: MessagesRequest,
-    ) -> tuple[MessagesResponse, CallTrace]:
-        """Send a message request with retries and return validated response plus trace."""
+    ) -> MessagesResponse:
+        """Send a message request, retrying transient failures."""
         payload = request.model_dump(exclude_none=True)
 
         for attempt in range(self.config.max_retries + 1):
@@ -151,14 +152,7 @@ class ClaudeClient:
                 continue
 
             if response.is_success:
-                parsed = MessagesResponse.model_validate(response.json())
-                trace = build_call_trace(
-                    request=request,
-                    response=parsed,
-                    api_version=self.config.api_version,
-                    request_id=response.headers.get("request-id"),
-                )
-                return parsed, trace
+                return MessagesResponse.model_validate(response.json())
 
             api_error = self._build_api_error(response)
             can_retry = self._is_retryable(response, api_error)
