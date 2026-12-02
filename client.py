@@ -6,19 +6,18 @@ from types import TracebackType
 from typing import Self
 
 import httpx
-
+from month2_cli_agent.audit import CallTrace, build_call_trace
 from month2_cli_agent.config import ClientConfig
 from month2_cli_agent.exceptions import (
     ClaudeAPIError,
     ClaudeClientError,
     ClaudeRateLimitError,
     ClaudeSpendCapError,
+    HTTP_RATE_LIMIT_STATUS
 )
 from month2_cli_agent.models import MessagesRequest, MessagesResponse
-from month2_cli_agent.audit import CallTrace, build_call_trace
 
 MESSAGES_ENDPOINT = "/messages"
-HTTP_RATE_LIMIT_STATUS = 429
 RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504, 529}
 SPEND_CAP_ERROR_CODE = "enforced_spend_limit_reached"
 BASE_BACKOFF_SECONDS = 1.0

@@ -4,9 +4,8 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from pydantic import BaseModel
-
 from month2_cli_agent.models import MessagesRequest, MessagesResponse
+from pydantic import BaseModel
 
 
 class CallTrace(BaseModel):
@@ -25,7 +24,7 @@ class CallTrace(BaseModel):
 
 def compute_prompt_hash(request: MessagesRequest) -> str:
     """Compute a deterministic SHA-256 hash for the prompt payload."""
-    # Sort keys and disable ASCII escaping so identical prompts always produce the same hash.
+    # Sorted keys: the same prompt always gives the same hash.
     canonical_payload = json.dumps(
         {
             "system": request.system,
