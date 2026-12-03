@@ -103,8 +103,11 @@ class ClaudeClient:
                     message = error_obj["message"]
                 if isinstance(error_obj.get("type"), str):
                     error_type = error_obj["type"]
-                if isinstance(error_obj.get("code"), str):
-                    error_code = error_obj["code"]
+                details = error_obj.get("details")
+                if isinstance(details, dict):
+                    code = details.get("error_code")
+                    if isinstance(code, str):
+                        error_code = code
 
         if response.status_code == HTTP_RATE_LIMIT_STATUS:
             if error_code == SPEND_CAP_ERROR_CODE:

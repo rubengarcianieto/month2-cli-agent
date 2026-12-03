@@ -50,3 +50,4 @@ class ClaudeRateLimitError(ClaudeAPIError):
 
 class ClaudeSpendCapError(ClaudeRateLimitError):
     """Raised when the monthly spend cap is reached and retries will fail."""
+    

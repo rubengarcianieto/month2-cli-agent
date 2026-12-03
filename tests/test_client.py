@@ -6,6 +6,7 @@ import pytest
 from month2_cli_agent.client import ClaudeClient
 from month2_cli_agent.config import ClientConfig
 from month2_cli_agent.models import MessageItem, MessagesRequest, MessagesResponse
+from month2_cli_agent.exceptions import ClaudeSpendCapError
 
 
 class SequenceHandler:
@@ -77,4 +78,14 @@ async def test_create_message_success() -> None:
 
     assert isinstance(response, MessagesResponse)
     assert response.text == "Hello"
+    assert handler.calls == 1
+
+async def test_spend_cap_is_not_retried() -> None:
+    """A spend-cap 429 raises immediately, without a second request."""
+    capped = error_response(429, error_code="enforced_spend_limit_reached")
+    handler = SequenceHandler([capped])
+    async with make_client(handler) as client:
+        with pytest.raises(ClaudeSpendCapError):
+            await client.create_message(make_request())
+
     assert handler.calls == 1
