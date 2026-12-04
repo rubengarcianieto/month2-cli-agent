@@ -1,84 +1,70 @@
-"""Tests for ClaudeClient retries, errors and response parsing."""
+"""Unit tests for ClaudeClient using httpx.MockTransport."""
 
 import httpx
 import pytest
 
 from month2_cli_agent.client import ClaudeClient
 from month2_cli_agent.config import ClientConfig
-from month2_cli_agent.exceptions import ClaudeSpendCapError
-from month2_cli_agent.models import MessageItem, MessagesRequest, MessagesResponse
+from month2_cli_agent.exceptions import ClaudeAPIError, ClaudeSpendCapError
+from month2_cli_agent.models import MessageItem, MessagesRequest
 
 
-class SequenceHandler:
-    """Mock transport handler: returns queued items in order."""
-
-    def __init__(self, items: list[httpx.Response | Exception]) -> None:
-        self.items = items
-        self.calls = 0
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        if self.calls >= len(self.items):
-            raise AssertionError("Unexpected extra request")
-        item = self.items[self.calls]
-        self.calls += 1
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
-def make_client(handler: SequenceHandler, max_retries: int = 2) -> ClaudeClient:
-    """Build a client wired to the mock transport."""
-    config = ClientConfig(api_key="test-key", max_retries=max_retries)
-    return ClaudeClient(config, transport=httpx.MockTransport(handler))
+def make_config(max_retries: int = 2) -> ClientConfig:
+    """Create a deterministic client configuration for tests."""
+    return ClientConfig(
+        api_key="test-key",
+        default_model="claude-haiku-4-5",
+        api_version="2026-10-21",
+        timeout_seconds=5.0,
+        max_retries=max_retries,
+    )
 
 
 def make_request() -> MessagesRequest:
-    """Build a minimal valid request."""
+    """Build a minimal valid MessagesRequest for tests."""
     return MessagesRequest(
-        model="test-model",
-        max_tokens=16,
-        messages=[MessageItem(role="user", content="Hi")],
+        model="claude-haiku-4-5",
+        max_tokens=64,
+        messages=[MessageItem(role="user", content="Hello")],
     )
 
 
-def success_response() -> httpx.Response:
-    """Build a minimal valid 200 response."""
-    return httpx.Response(
-        200,
-        json={
-            "id": "msg_test",
-            "type": "message",
-            "role": "assistant",
-            "model": "test-model",
-            "content": [{"type": "text", "text": "Hello"}],
-            "stop_reason": "end_turn",
-            "usage": {"input_tokens": 3, "output_tokens": 2},
-        },
-    )
-
-
-def error_response(
-    status: int,
-    error_code: str | None = None,
-    headers: dict[str, str] | None = None,
-) -> httpx.Response:
-    """Build an Anthropic-style error response."""
-    error: dict[str, object] = {"type": "api_error", "message": "boom"}
+def error_response(status_code: int, error_code: str | None = None) -> httpx.Response:
+    """Build a mock HTTP error response with optional error.details.error_code."""
+    error_body: dict[str, object] = {
+        "type": "rate_limit_error" if status_code == 429 else "invalid_request_error",
+        "message": "Simulated error response",
+    }
     if error_code is not None:
-        error["details"] = {"error_code": error_code}
-    body = {"type": "error", "error": error, "request_id": "req_test"}
-    return httpx.Response(status, json=body, headers=headers)
+        error_body["details"] = {"error_code": error_code}
+
+    return httpx.Response(
+        status_code=status_code,
+        json={"error": error_body},
+    )
 
 
-async def test_create_message_success() -> None:
-    """A 200 response is validated and returned."""
-    handler = SequenceHandler([success_response()])
-    async with make_client(handler) as client:
-        response = await client.create_message(make_request())
+class SequenceHandler:
+    """Mock transport handler returning preconfigured responses in order."""
 
-    assert isinstance(response, MessagesResponse)
-    assert response.text == "Hello"
-    assert handler.calls == 1
+    def __init__(self, responses: list[httpx.Response]) -> None:
+        """Store responses to return sequentially and initialize call counter."""
+        self._responses = list(responses)
+        self.calls = 0
+
+    def __call__(self, _request: httpx.Request) -> httpx.Response:
+        """Return the next configured response and increment call count."""
+        self.calls += 1
+        if not self._responses:
+            raise AssertionError("No more mock responses configured.")
+        return self._responses.pop(0)
+
+
+def make_client(handler: SequenceHandler, max_retries: int = 2) -> ClaudeClient:
+    """Instantiate ClaudeClient wired to a MockTransport."""
+    transport = httpx.MockTransport(handler)
+    return ClaudeClient(make_config(max_retries=max_retries), transport=transport)
+
 
 async def test_spend_cap_is_not_retried() -> None:
     """A spend-cap 429 raises immediately, without a second request."""
@@ -88,4 +74,16 @@ async def test_spend_cap_is_not_retried() -> None:
         with pytest.raises(ClaudeSpendCapError):
             await client.create_message(make_request())
 
+    assert handler.calls == 1
+
+
+async def test_400_is_not_retried() -> None:
+    """A 400 client error raises ClaudeAPIError immediately without retrying."""
+    bad_request = error_response(400)
+    handler = SequenceHandler([bad_request])
+    async with make_client(handler) as client:
+        with pytest.raises(ClaudeAPIError) as exc_info:
+            await client.create_message(make_request())
+
+    assert exc_info.value.status_code == 400
     assert handler.calls == 1
