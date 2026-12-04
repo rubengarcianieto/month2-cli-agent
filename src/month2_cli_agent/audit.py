@@ -4,8 +4,9 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from month2_cli_agent.models import MessagesRequest, MessagesResponse
 from pydantic import BaseModel
+
+from month2_cli_agent.models import MessagesRequest, MessagesResponse
 
 
 class CallTrace(BaseModel):

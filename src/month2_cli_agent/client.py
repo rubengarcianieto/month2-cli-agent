@@ -7,14 +7,13 @@ from typing import Self
 
 import httpx
 
-from month2_cli_agent.audit import CallTrace, build_call_trace
 from month2_cli_agent.config import ClientConfig
 from month2_cli_agent.exceptions import (
     HTTP_RATE_LIMIT_STATUS,
     ClaudeAPIError,
     ClaudeClientError,
     ClaudeRateLimitError,
-    ClaudeSpendCapError
+    ClaudeSpendCapError,
 )
 from month2_cli_agent.models import MessagesRequest, MessagesResponse
 
