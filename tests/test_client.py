@@ -201,3 +201,21 @@ async def test_network_down_raises_client_error() -> None:
             await client.create_message(make_request())
 
     assert handler.calls == 3
+
+@pytest.mark.parametrize(
+    "raw_response",
+    [
+        httpx.Response(status_code=200, content=b"not json"),
+        httpx.Response(status_code=200, json={"unexpected": "shape"}),
+    ],
+)
+async def test_invalid_success_body_raises_client_error(
+    raw_response: httpx.Response,
+) -> None:
+    """Malformed JSON or unexpected response shape raises ClaudeClientError once."""
+    handler = SequenceHandler([raw_response])
+    async with make_client(handler, max_retries=2) as client:
+        with pytest.raises(ClaudeClientError):
+            await client.create_message(make_request())
+
+    assert handler.calls == 1
