@@ -58,6 +58,4 @@ class MessagesResponse(BaseModel):
     @property
     def text(self) -> str:
         """Concatenate text fields across response content blocks."""
-        return "".join(
-            block.text for block in self.content if block.text is not None
-        )
+        return "".join(block.text for block in self.content if block.text is not None)

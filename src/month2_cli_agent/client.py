@@ -3,26 +3,72 @@
 import asyncio
 import random
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 import httpx
 
 from month2_cli_agent.config import ClientConfig
 from month2_cli_agent.exceptions import (
-    HTTP_RATE_LIMIT_STATUS,
     ClaudeAPIError,
     ClaudeClientError,
     ClaudeRateLimitError,
     ClaudeSpendCapError,
 )
 from month2_cli_agent.models import MessagesRequest, MessagesResponse
+from month2_cli_agent.trace import CallTrace, build_call_trace
 
-MESSAGES_ENDPOINT = "/messages"
-RETRYABLE_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504, 529}
-SPEND_CAP_ERROR_CODE = "enforced_spend_limit_reached"
-BASE_BACKOFF_SECONDS = 1.0
-MAX_BACKOFF_SECONDS = 30.0
-JITTER_RATIO = 0.25
+MESSAGES_ENDPOINT = "/v1/messages"
+RETRYABLE_STATUS_CODES = {408, 409, 429}
+MAX_RETRY_AFTER_SECONDS = 120.0
+HTTP_SERVER_ERROR_MIN = 500
+HTTP_SERVER_ERROR_MAX = 599
+HTTP_RATE_LIMIT_STATUS = 429
+SPEND_CAP_ERROR_CODES = {"enforced_spend_limit_reached", "spend_cap_exceeded"}
+BASE_BACKOFF_SECONDS = 0.5
+MAX_BACKOFF_SECONDS = 8.0
+JITTER_MIN_SECONDS = 0.0
+JITTER_MAX_SECONDS = 0.25
+
+
+def parse_retry_after(response: httpx.Response) -> float | None:
+    """Parse positive Retry-After seconds, or return None if invalid/missing."""
+    raw_value = response.headers.get("retry-after")
+    if raw_value is None:
+        return None
+    try:
+        parsed = float(raw_value.strip())
+    except ValueError:
+        return None
+    if parsed <= 0:
+        return None
+    return parsed
+
+
+def calculate_backoff(attempt: int, retry_after: float | None) -> float:
+    """Return full retry_after when set, or bounded exponential backoff."""
+    if retry_after is not None:
+        return retry_after
+    base_delay = min(BASE_BACKOFF_SECONDS * (2**attempt), MAX_BACKOFF_SECONDS)
+    jitter = random.uniform(JITTER_MIN_SECONDS, JITTER_MAX_SECONDS)
+    return base_delay + jitter
+
+
+def is_retryable(response: httpx.Response, error: ClaudeAPIError) -> bool:
+    """Evaluate retryability: spend cap -> x-should-retry -> retryable status/5xx."""
+    if isinstance(error, ClaudeSpendCapError):
+        return False
+
+    should_retry = response.headers.get("x-should-retry")
+    if should_retry is not None:
+        normalized = should_retry.strip().lower()
+        if normalized == "true":
+            return True
+        if normalized == "false":
+            return False
+
+    if HTTP_SERVER_ERROR_MIN <= response.status_code <= HTTP_SERVER_ERROR_MAX:
+        return True
+    return response.status_code in RETRYABLE_STATUS_CODES
 
 
 class ClaudeClient:
@@ -38,16 +84,12 @@ class ClaudeClient:
         self._client = httpx.AsyncClient(
             base_url=config.base_url,
             timeout=httpx.Timeout(config.timeout_seconds),
-            headers={
-                "x-api-key": config.api_key,
-                "anthropic-version": config.api_version,
-                "content-type": "application/json",
-            },
+            headers=self._build_headers(),
             transport=transport,
         )
 
     async def __aenter__(self) -> Self:
-        """Enter async context manager and return the client."""
+        """Enter async context manager and return self."""
         return self
 
     async def __aexit__(
@@ -60,65 +102,66 @@ class ClaudeClient:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Close the underlying httpx.AsyncClient connection pool."""
+        """Close the underlying httpx.AsyncClient."""
         await self._client.aclose()
 
-    def _parse_retry_after(self, response: httpx.Response) -> float | None:
-        """Extract positive Retry-After delay in seconds from response headers."""
-        raw_value = response.headers.get("retry-after")
-        if raw_value is None:
-            return None
-        try:
-            delay = float(raw_value.strip())
-        except ValueError:
-            return None
-        return delay if delay > 0 else None
+    def _build_headers(self) -> dict[str, str]:
+        """Build default Anthropic API headers from configuration."""
+        return {
+            "x-api-key": self.config.api_key,
+            "anthropic-version": self.config.api_version,
+            "content-type": "application/json",
+        }
 
-    def _calculate_backoff(self, attempt: int, retry_after: float | None) -> float:
-        """Compute sleep duration honoring Retry-After or exponential backoff with jitter."""
-        if retry_after is not None:
-            return min(retry_after, MAX_BACKOFF_SECONDS)
-        # Bounded exponential backoff with jitter avoids synchronized retry spikes across workers.
-        base_delay = min(BASE_BACKOFF_SECONDS * (2**attempt), MAX_BACKOFF_SECONDS)
-        jitter = random.uniform(0.0, base_delay * JITTER_RATIO)
-        return base_delay + jitter
+    def _extract_error_code(self, error_obj: dict[str, Any]) -> str | None:
+        """Extract error code from top-level code or nested details.error_code."""
+        details = error_obj.get("details")
+        if isinstance(details, dict):
+            nested_code = details.get("error_code")
+            if isinstance(nested_code, str) and nested_code:
+                return nested_code
+        top_code = error_obj.get("code")
+        if isinstance(top_code, str) and top_code:
+            return top_code
+        return None
 
     def _build_api_error(self, response: httpx.Response) -> ClaudeAPIError:
-        """Build a typed exception from an HTTP error response."""
-        request_id = response.headers.get("request-id")
-        message = f"Anthropic API error with status {response.status_code}"
+        """Parse an HTTP error response into a typed ClaudeAPIError subclass."""
+        request_id = response.headers.get("request-id") or response.headers.get(
+            "x-request-id"
+        )
+        message = f"HTTP {response.status_code} error from Claude API"
         error_type: str | None = None
         error_code: str | None = None
 
         try:
-            body = response.json()
+            payload = response.json()
         except ValueError:
-            body = None
+            payload = None
 
-        if isinstance(body, dict):
-            error_obj = body.get("error")
+        if isinstance(payload, dict):
+            error_obj = payload.get("error")
             if isinstance(error_obj, dict):
-                if isinstance(error_obj.get("message"), str):
-                    message = error_obj["message"]
-                if isinstance(error_obj.get("type"), str):
-                    error_type = error_obj["type"]
-                details = error_obj.get("details")
-                if isinstance(details, dict):
-                    code = details.get("error_code")
-                    if isinstance(code, str):
-                        error_code = code
+                raw_msg = error_obj.get("message")
+                if isinstance(raw_msg, str) and raw_msg.strip():
+                    message = raw_msg.strip()
+                raw_type = error_obj.get("type")
+                if isinstance(raw_type, str) and raw_type.strip():
+                    error_type = raw_type.strip()
+                error_code = self._extract_error_code(error_obj)
 
         if response.status_code == HTTP_RATE_LIMIT_STATUS:
-            if error_code == SPEND_CAP_ERROR_CODE:
+            retry_after = parse_retry_after(response)
+            if error_code in SPEND_CAP_ERROR_CODES:
                 return ClaudeSpendCapError(
                     message=message,
-                    retry_after=None,
+                    retry_after=retry_after,
                     error_code=error_code,
                     request_id=request_id,
                 )
             return ClaudeRateLimitError(
                 message=message,
-                retry_after=self._parse_retry_after(response),
+                retry_after=retry_after,
                 error_code=error_code,
                 request_id=request_id,
             )
@@ -131,41 +174,58 @@ class ClaudeClient:
             request_id=request_id,
         )
 
-    def _is_retryable(self, response: httpx.Response, error: ClaudeAPIError) -> bool:
-        """Decide whether a failed HTTP response warrants another attempt."""
-        if isinstance(error, ClaudeSpendCapError):
-            return False
-        return response.status_code in RETRYABLE_STATUS_CODES
-
-    async def create_message(
+    async def create_message_with_trace(
         self,
         request: MessagesRequest,
-    ) -> MessagesResponse:
-        """Send a message request, retrying transient failures."""
+    ) -> tuple[MessagesResponse, CallTrace]:
+        """Send a /v1/messages request with retries and return response plus trace."""
         payload = request.model_dump(exclude_none=True)
+        if not payload.get("model"):
+            payload["model"] = self.config.default_model
 
         for attempt in range(self.config.max_retries + 1):
             try:
                 response = await self._client.post(MESSAGES_ENDPOINT, json=payload)
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
+            except httpx.TransportError as exc:
                 if attempt >= self.config.max_retries:
-                    raise ClaudeClientError(f"Network error after retries: {exc}") from exc
-                await asyncio.sleep(self._calculate_backoff(attempt, None))
+                    raise ClaudeClientError(
+                        f"Transport error calling Claude API: {exc}"
+                    ) from exc
+                delay = calculate_backoff(attempt, retry_after=None)
+                await asyncio.sleep(delay)
                 continue
 
             if response.is_success:
-                return MessagesResponse.model_validate(response.json())
+                request_id = response.headers.get("request-id") or response.headers.get(
+                    "x-request-id"
+                )
+                try:
+                    data = response.json()
+                    parsed_response = MessagesResponse.model_validate(data)
+                except Exception as exc:
+                    raise ClaudeClientError(f"Invalid response payload: {exc}") from exc
+                trace = build_call_trace(
+                    request=request,
+                    response=parsed_response,
+                    api_version=self.config.api_version,
+                    request_id=request_id,
+                )
+                return parsed_response, trace
 
             api_error = self._build_api_error(response)
-            can_retry = self._is_retryable(response, api_error)
-            if not can_retry or attempt >= self.config.max_retries:
+            should_retry = is_retryable(response, api_error)
+            if not should_retry or attempt >= self.config.max_retries:
                 raise api_error
 
-            retry_after = (
-                api_error.retry_after
-                if isinstance(api_error, ClaudeRateLimitError)
-                else None
-            )
-            await asyncio.sleep(self._calculate_backoff(attempt, retry_after))
+            retry_after = parse_retry_after(response)
+            if retry_after is not None and retry_after > MAX_RETRY_AFTER_SECONDS:
+                raise api_error
+            delay = calculate_backoff(attempt, retry_after=retry_after)
+            await asyncio.sleep(delay)
 
-        raise ClaudeClientError("Unexpected retry loop exit.")
+        raise ClaudeClientError("Unexpected retry loop termination.")
+
+    async def create_message(self, request: MessagesRequest) -> MessagesResponse:
+        """Send a /v1/messages request and return a validated MessagesResponse."""
+        response, _trace = await self.create_message_with_trace(request)
+        return response
