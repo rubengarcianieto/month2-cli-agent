@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 
 DEFAULT_BASE_URL = "https://api.anthropic.com"
-DEFAULT_API_VERSION = "2023-06-01"
+DEFAULT_API_VERSION = "2026-10-21"
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_MAX_RETRIES = 3
