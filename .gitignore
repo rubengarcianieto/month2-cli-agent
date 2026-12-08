@@ -11,3 +11,9 @@ wheels/
 
 # Environment variables and secrets (API keys)
 .env
+.env.*
+!.env.example
+
+# Logs and local artifacts
+*.log
+logs/
