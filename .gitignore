@@ -17,3 +17,5 @@ wheels/
 # Logs and local artifacts
 *.log
 logs/
+smoke_traces.jsonl
+

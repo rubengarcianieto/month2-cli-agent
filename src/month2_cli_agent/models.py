@@ -5,11 +5,46 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class ToolUseBlock(BaseModel):
+    """A tool call requested by the assistant."""
+
+    type: Literal["tool_use"]
+    id: str
+    name: str
+    input: dict[str, object]
+
+
+class ToolResultBlock(BaseModel):
+    """The result of a tool execution, sent back to the assistant."""
+
+    type: Literal["tool_result"]
+    tool_use_id: str
+    content: str
+
+
+class TextBlock(BaseModel):
+    """A plain text block in a message."""
+
+    type: Literal["text"]
+    text: str
+
+
+ContentPart = TextBlock | ToolUseBlock | ToolResultBlock
+
+
+class ToolDefinition(BaseModel):
+    """A tool that the model can call."""
+
+    name: str
+    description: str
+    input_schema: dict[str, object]
+
+
 class MessageItem(BaseModel):
     """Single conversational turn sent to the Messages API."""
 
     role: Literal["user", "assistant"]
-    content: str
+    content: str | list[ContentPart]
 
 
 class MessagesRequest(BaseModel):
@@ -19,6 +54,7 @@ class MessagesRequest(BaseModel):
     max_tokens: int = Field(gt=0)
     messages: list[MessageItem] = Field(min_length=1)
     system: str | None = None
+    tools: list[ToolDefinition] | None = None
 
 
 class ContentBlock(BaseModel):
@@ -29,6 +65,9 @@ class ContentBlock(BaseModel):
 
     type: str
     text: str | None = None
+    id: str | None = None
+    name: str | None = None
+    input: dict[str, object] | None = None
 
 
 class UsageInfo(BaseModel):
