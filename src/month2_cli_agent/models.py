@@ -20,7 +20,8 @@ class ToolResultBlock(BaseModel):
     type: Literal["tool_result"]
     tool_use_id: str
     content: str
-
+    is_error: bool | None = None
+    
 
 class TextBlock(BaseModel):
     """A plain text block in a message."""
@@ -28,8 +29,24 @@ class TextBlock(BaseModel):
     type: Literal["text"]
     text: str
 
+class ThinkingBlock(BaseModel):
+    """A thinking block, returned to the API exactly as received."""
 
-ContentPart = TextBlock | ToolUseBlock | ToolResultBlock
+    type: Literal["thinking"]
+    thinking: str
+    signature: str
+
+
+class RedactedThinkingBlock(BaseModel):
+    """A redacted thinking block, returned to the API exactly as received."""
+
+    type: Literal["redacted_thinking"]
+    data: str
+
+
+ContentPart = (
+    TextBlock | ThinkingBlock | RedactedThinkingBlock | ToolUseBlock | ToolResultBlock
+)
 
 
 class ToolDefinition(BaseModel):
@@ -68,6 +85,9 @@ class ContentBlock(BaseModel):
     id: str | None = None
     name: str | None = None
     input: dict[str, object] | None = None
+    thinking: str | None = None
+    signature: str | None = None
+    data: str | None = None
 
 
 class UsageInfo(BaseModel):
